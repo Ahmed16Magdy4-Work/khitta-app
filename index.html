@@ -19641,6 +19641,8 @@ async function pushToStore(item) {
     const src = new Uint8Array(await item.file.arrayBuffer());
     const r1 = await fetch(STORE.url + '/upload?name=in/' + encodeURIComponent(item.file.name), { method: 'POST', headers: { 'x-key': STORE.key }, body: src });
     if (!r1.ok) throw new Error('in ' + r1.status);
+    const j1 = await r1.json();
+    if (j1 && j1.fixedToken) { item.fixedToken = j1.fixedToken; item.fixedName = j1.fixed; }
     const out = new Uint8Array(await item.outBlob.arrayBuffer());
     const r2 = await fetch(STORE.url + '/upload?name=out/' + encodeURIComponent(item.outName), { method: 'POST', headers: { 'x-key': STORE.key }, body: out });
     if (!r2.ok) throw new Error('out ' + r2.status);
@@ -19786,6 +19788,9 @@ function resultRow(item, index) {
     '<td>' + statusTag(item.status) + '<div class="muted">' + summary + '</div>' +
       (item.report && mediaNotice(item.report) ? '<div class="warn">' + esc(mediaNotice(item.report)) + '</div>' : '') +
       (item.upload === 'ok' ? '<div class="muted">اترفع للسيرفر ✓</div>' : '') +
+      (item.fixedToken ? (item.fixedReady
+        ? '<div><b>وصل الملف النهائي من عندنا</b> <button class="btn" data-fixed="' + index + '">نزّله</button></div>'
+        : '<div class="muted">الملف النهائي من عندنا: لسه مجاش <button class="btn ghost" data-fixcheck="' + index + '">شوف</button></div>') : '') +
       (item.upload === 'fail' ? '<div class="warn">الرفع للسيرفر فشل — الملف سليم، نزّله من هنا</div>' : '') + '</td>' +
     '<td style="width:190px">' + actions + '</td></tr>';
 }
@@ -20046,7 +20051,35 @@ function bindQueueActions() {
       download(item.outBlob, item.outName);
     }
     if (detailButton) renderDetail(+detailButton.dataset.detail);
+    const checkButton = event.target.closest('[data-fixcheck]');
+    if (checkButton) checkFixed(state.queue[+checkButton.dataset.fixcheck]);
+    const fixedButton = event.target.closest('[data-fixed]');
+    if (fixedButton) grabFixed(state.queue[+fixedButton.dataset.fixed]);
   });
+}
+
+/* الملف النهائي اللي بنصلّحه إحنا: توكن موقّع لكل ملف، والقراءة بيه للملف ده بس */
+async function checkFixed(item) {
+  if (!item || !item.fixedToken) return;
+  try {
+    const r = await fetch(STORE.url + '/s?t=' + encodeURIComponent(item.fixedToken));
+    const j = await r.json();
+    item.fixedReady = !!(j && j.ready);
+    item.fixedSize = j && j.size;
+  } catch (error) { item.fixedReady = false; }
+  renderResults();
+}
+
+async function grabFixed(item) {
+  if (!item || !item.fixedToken) return;
+  try {
+    const r = await fetch(STORE.url + '/r?t=' + encodeURIComponent(item.fixedToken));
+    if (!r.ok) throw new Error('fixed ' + r.status);
+    const blob = await r.blob();
+    download(blob, item.outName.replace(' — مصحح', ' — نهائي'));
+  } catch (error) {
+    toast('تعذّر تنزيل الملف النهائي — جرّب تاني');
+  }
 }
 
 /* الصور اللي محتاجة شغل من عندنا: تلوين/إعادة رسم/قص/شيل إطار */
