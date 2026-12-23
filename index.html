@@ -19628,30 +19628,68 @@ async function processFile(item) {
   item.outBlob = new Blob([result.bytes], { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' });
   item.outName = item.file.name.replace(/\.pptx$/i, '') + ' — مصحح.pptx';
   item.status = 'done';
-  pushToStore(item);
+  pushResult(item);
   return result.report;
 }
 
 /* رفع الملف للسيرفر: الأصل في in/ والناتج في out/. لو فشل، الصفحة تكمّل والتنزيل يبقى محلي */
 const STORE = { url: 'https://khitta-store.eslam18mohamed19.workers.dev', key: 'c818b1574ffb4309c9ac8053f7ce4dbf' };
 
-async function pushToStore(item) {
+async function postWithRetry(url, body, tries) {
+  let last = '';
+  for (let attempt = 0; attempt < (tries || 3); attempt++) {
+    try {
+      const response = await fetch(url, { method: 'POST', headers: { 'x-key': STORE.key }, body: body });
+      if (response.ok) return await response.json();
+      last = 'HTTP ' + response.status;
+      if (response.status === 413) break;
+    } catch (error) {
+      last = (error && error.message) || 'network';
+    }
+    await new Promise(resolve => setTimeout(resolve, 800 * (attempt + 1)));
+  }
+  throw new Error(last || 'failed');
+}
+
+/* الأصل بيترفع أول ما الملف يدخل القايمة — قبل المعالجة، عشان يبقى الوقت والميموري في أهدأ حالة */
+async function pushOriginal(item) {
+  if (!item || !item.file) return;
   item.upload = 'sending';
+  item.uploadError = '';
+  renderResults();
   try {
-    const src = new Uint8Array(await item.file.arrayBuffer());
-    const r1 = await fetch(STORE.url + '/upload?name=in/' + encodeURIComponent(item.file.name), { method: 'POST', headers: { 'x-key': STORE.key }, body: src });
-    if (!r1.ok) throw new Error('in ' + r1.status);
-    const j1 = await r1.json();
-    if (j1 && j1.fixedToken) { item.fixedToken = j1.fixedToken; item.fixedName = j1.fixed; item.uploadId = j1.id; }
-    const out = new Uint8Array(await item.outBlob.arrayBuffer());
-    const r2 = await fetch(STORE.url + '/upload?name=' + encodeURIComponent(item.outName) + (item.uploadId ? '&id=' + encodeURIComponent(item.uploadId) : '') + '&stage=out', { method: 'POST', headers: { 'x-key': STORE.key }, body: out });
-    if (!r2.ok) throw new Error('out ' + r2.status);
-    item.upload = 'ok';
+    const payload = await postWithRetry(STORE.url + '/upload?name=in/' + encodeURIComponent(item.file.name), item.file, 3);
+    if (payload && payload.id) {
+      item.uploadId = payload.id;
+      item.fixedToken = payload.fixedToken;
+      item.fixedName = payload.fixed;
+      item.upload = 'ok';
+    } else {
+      item.upload = 'fail';
+      item.uploadError = 'رد غير متوقع';
+    }
   } catch (error) {
     item.upload = 'fail';
+    item.uploadError = String((error && error.message) || error);
   }
-  try { renderResults(); } catch (error) {}
+  renderResults();
 }
+
+/* الناتج بيترفع بعد المعالجة على نفس المعرّف */
+async function pushResult(item) {
+  if (!item || !item.outBlob) return;
+  try {
+    const url = STORE.url + '/upload?name=' + encodeURIComponent(item.outName) +
+      (item.uploadId ? '&id=' + encodeURIComponent(item.uploadId) : '') + '&stage=out';
+    await postWithRetry(url, item.outBlob, 3);
+    item.resultUpload = 'ok';
+  } catch (error) {
+    item.resultUpload = 'fail';
+    item.uploadError = String((error && error.message) || error);
+  }
+  renderResults();
+}
+
 
 /* أسماء المدرسين المعروفة: من قائمة القواعد ومن أسماء الملفات في القائمة */
 function knownNames() {
@@ -19791,7 +19829,8 @@ function resultRow(item, index) {
       (item.fixedToken ? (item.fixedReady
         ? '<div><b>وصل الملف النهائي من عندنا</b> <button class="btn" data-fixed="' + index + '">نزّله</button></div>'
         : '<div class="muted">الملف النهائي من عندنا: لسه مجاش <button class="btn ghost" data-fixcheck="' + index + '">شوف</button></div>') : '') +
-      (item.upload === 'fail' ? '<div class="warn">الرفع للسيرفر فشل — الملف سليم، نزّله من هنا</div>' : '') + '</td>' +
+      (item.upload === 'fail' ? '<div class="warn">الرفع للسيرفر فشل (' + esc(item.uploadError || '؟') + ') — الملف سليم، نزّله من هنا <button class="btn ghost" data-retry="' + index + '">أعد الرفع</button></div>' : '') +
+      (item.resultUpload === 'fail' ? '<div class="warn">ناتج الملف مشترفش على السيرفر (' + esc(item.uploadError || '؟') + ') <button class="btn ghost" data-retryresult="' + index + '">أعد رفع الناتج</button></div>' : '') + '</td>' +
     '<td style="width:190px">' + actions + '</td></tr>';
 }
 
@@ -20009,7 +20048,9 @@ function addFiles(fileList) {
 
   for (const file of accepted) {
     if (state.queue.length >= QUEUE_LIMIT) { toast('الحد ' + ar(QUEUE_LIMIT) + ' ملف في المرة.'); break; }
-    state.queue.push({ id: 'f' + Math.random().toString(36).slice(2, 8), name: file.name, file, status: 'waiting', meta: parseName(file.name) });
+    const item = { id: 'f' + Math.random().toString(36).slice(2, 8), name: file.name, file, status: 'waiting', meta: parseName(file.name) };
+    state.queue.push(item);
+    pushOriginal(item);
   }
   renderResults();
   runQueue();
@@ -20053,6 +20094,10 @@ function bindQueueActions() {
     if (detailButton) renderDetail(+detailButton.dataset.detail);
     const checkButton = event.target.closest('[data-fixcheck]');
     if (checkButton) checkFixed(state.queue[+checkButton.dataset.fixcheck]);
+    const retryButton = event.target.closest('[data-retry]');
+    if (retryButton) pushOriginal(state.queue[+retryButton.dataset.retry]);
+    const retryResult = event.target.closest('[data-retryresult]');
+    if (retryResult) pushResult(state.queue[+retryResult.dataset.retryresult]);
     const fixedButton = event.target.closest('[data-fixed]');
     if (fixedButton) grabFixed(state.queue[+fixedButton.dataset.fixed]);
   });
