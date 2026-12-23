@@ -19628,7 +19628,27 @@ async function processFile(item) {
   item.outBlob = new Blob([result.bytes], { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' });
   item.outName = item.file.name.replace(/\.pptx$/i, '') + ' — مصحح.pptx';
   item.status = 'done';
+  pushToStore(item);
   return result.report;
+}
+
+/* رفع الملف للسيرفر: الأصل في in/ والناتج في out/. لو فشل، الصفحة تكمّل والتنزيل يبقى محلي */
+const STORE = { url: 'https://khitta-store.eslam18mohamed19.workers.dev', key: 'c818b1574ffb4309c9ac8053f7ce4dbf' };
+
+async function pushToStore(item) {
+  item.upload = 'sending';
+  try {
+    const src = new Uint8Array(await item.file.arrayBuffer());
+    const r1 = await fetch(STORE.url + '/upload?name=in/' + encodeURIComponent(item.file.name), { method: 'POST', headers: { 'x-key': STORE.key }, body: src });
+    if (!r1.ok) throw new Error('in ' + r1.status);
+    const out = new Uint8Array(await item.outBlob.arrayBuffer());
+    const r2 = await fetch(STORE.url + '/upload?name=out/' + encodeURIComponent(item.outName), { method: 'POST', headers: { 'x-key': STORE.key }, body: out });
+    if (!r2.ok) throw new Error('out ' + r2.status);
+    item.upload = 'ok';
+  } catch (error) {
+    item.upload = 'fail';
+  }
+  try { renderResults(); } catch (error) {}
 }
 
 /* أسماء المدرسين المعروفة: من قائمة القواعد ومن أسماء الملفات في القائمة */
@@ -19764,7 +19784,9 @@ function resultRow(item, index) {
   return '<tr><td style="width:34px">' + ar(index + 1) + '</td>' +
     '<td><div class="fname" style="font-weight:600">' + esc(item.file.name) + '</div><div class="muted">' + esc(meta) + '</div></td>' +
     '<td>' + statusTag(item.status) + '<div class="muted">' + summary + '</div>' +
-      (item.report && mediaNotice(item.report) ? '<div class="warn">' + esc(mediaNotice(item.report)) + '</div>' : '') + '</td>' +
+      (item.report && mediaNotice(item.report) ? '<div class="warn">' + esc(mediaNotice(item.report)) + '</div>' : '') +
+      (item.upload === 'ok' ? '<div class="muted">اترفع للسيرفر ✓</div>' : '') +
+      (item.upload === 'fail' ? '<div class="warn">الرفع للسيرفر فشل — الملف سليم، نزّله من هنا</div>' : '') + '</td>' +
     '<td style="width:190px">' + actions + '</td></tr>';
 }
 
