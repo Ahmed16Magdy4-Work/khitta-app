@@ -154,6 +154,8 @@ hr{border:none;border-top:1px solid var(--line);margin:14px 0}
       <div id="results"></div>
     </div>
 
+    <div id="myUploads" style="display:none"></div>
+
     <div class="card" id="detailCard" style="display:none">
       <h2 id="detailTitle"></h2>
       <div id="detailBody"></div>
@@ -19664,6 +19666,7 @@ async function pushOriginal(item) {
       item.fixedToken = payload.fixedToken;
       item.fixedName = payload.fixed;
       item.upload = 'ok';
+      saveUpload({ id: payload.id, name: item.file.name, outName: item.outName || item.file.name });
     } else {
       item.upload = 'fail';
       item.uploadError = 'رد غير متوقع';
@@ -19681,7 +19684,8 @@ async function pushResult(item) {
   try {
     const url = STORE.url + '/upload?name=' + encodeURIComponent(item.outName) +
       (item.uploadId ? '&id=' + encodeURIComponent(item.uploadId) : '') + '&stage=out';
-    await postWithRetry(url, item.outBlob, 3);
+    const payload = await postWithRetry(url, item.outBlob, 3);
+    if (!payload || payload.id !== item.uploadId) throw new Error('الربط بالرفع الأصلي مش مظبوط');
     item.resultUpload = 'ok';
   } catch (error) {
     item.resultUpload = 'fail';
@@ -19799,6 +19803,7 @@ function renderHeader() {
 }
 
 function renderResults() {
+  renderUploads();
   const done = state.queue.filter(item => item.status === 'done');
   $('#resultsCard').style.display = state.queue.length ? '' : 'none';
   $('#btnApply').disabled = !done.length || state.busy;
@@ -20094,6 +20099,12 @@ function bindQueueActions() {
     if (detailButton) renderDetail(+detailButton.dataset.detail);
     const checkButton = event.target.closest('[data-fixcheck]');
     if (checkButton) checkFixed(state.queue[+checkButton.dataset.fixcheck]);
+    const checkSavedButton = event.target.closest('[data-check]');
+    if (checkSavedButton) checkSaved(checkSavedButton.dataset.check);
+    const grabSavedButton = event.target.closest('[data-grabsaved]');
+    if (grabSavedButton) grabSaved(grabSavedButton.dataset.grabsaved);
+    const grabPublicButton = event.target.closest('[data-grabpub]');
+    if (grabPublicButton) grabPublic(grabPublicButton.dataset.grabpub);
     const retryButton = event.target.closest('[data-retry]');
     if (retryButton) pushOriginal(state.queue[+retryButton.dataset.retry]);
     const retryResult = event.target.closest('[data-retryresult]');
@@ -20101,6 +20112,101 @@ function bindQueueActions() {
     const fixedButton = event.target.closest('[data-fixed]');
     if (fixedButton) grabFixed(state.queue[+fixedButton.dataset.fixed]);
   });
+}
+
+/* الرفعات بتتخزن في المتصفح: لو التاب اتقفل، الملف النهائي يفضل قابل للتنزيل */
+const UPLOADS_KEY = 'khitta.uploads.v1';
+
+function loadUploads() {
+  try { return JSON.parse(localStorage.getItem(UPLOADS_KEY) || '[]'); } catch (error) { return []; }
+}
+
+function saveUpload(record) {
+  if (!record || !record.id) return;
+  const all = loadUploads().filter(item => item.id !== record.id);
+  all.unshift({ id: record.id, name: record.name, outName: record.outName, at: Date.now() });
+  try { localStorage.setItem(UPLOADS_KEY, JSON.stringify(all.slice(0, 30))); } catch (error) {}
+}
+
+async function resolveToken(record) {
+  if (record.token) return record.token;
+  try {
+    const response = await fetch(STORE.url + '/sign?upload=' + encodeURIComponent(record.id) + '&name=' + encodeURIComponent(record.name));
+    if (!response.ok) return '';
+    const payload = await response.json();
+    if (!payload || !payload.token) return '';
+    record.token = payload.token;
+    return payload.token;
+  } catch (error) { return ''; }
+}
+
+function renderUploads() {
+  const list = loadUploads();
+  const box = $('#myUploads');
+  if (!box) return;
+  if (!list.length) { box.innerHTML = ''; box.style.display = 'none'; return; }
+  box.style.display = '';
+  box.innerHTML = '<div class="card"><b>رفعاتك السابقة</b><div class="muted" style="margin:6px 0 10px">لو قفلت الصفحة، ملفاتك لسه هنا — دوس «شوف» عشان تعرف وصل الملف النهائي ولا لأ.</div>' +
+    '<table><thead><tr><th>#</th><th>الملف</th><th>الحالة</th></tr></thead><tbody>' +
+    list.map((record, index) => '<tr><td>' + ar(index + 1) + '</td><td class="fname">' + esc(record.name) + '</td>' +
+      '<td data-row="' + esc(record.id) + '"><button class="btn ghost" data-check="' + esc(record.id) + '">شوف</button></td></tr>').join('') +
+    '</tbody></table></div>';
+}
+
+function publicFixedUrl(record) {
+  return STORE.url + '/pub/fixed/' + record.id + '/' + encodeURIComponent(record.name);
+}
+
+async function checkSaved(id) {
+  const record = loadUploads().find(item => item.id === id);
+  if (!record) return;
+  const token = await resolveToken(record);
+  const cell = document.querySelector('[data-row="' + id + '"]');
+  if (!cell) return;
+  if (!token) {
+    try {
+      const head = await fetch(publicFixedUrl(record), { method: 'HEAD' });
+      if (head.ok) {
+        cell.innerHTML = '<b>وصل الملف النهائي من عندنا</b> <button class="btn" data-grabpub="' + esc(id) + '">نزّله</button>';
+        return;
+      }
+    } catch (error) {}
+    cell.innerHTML = '<span class="muted">مش لاقي الملف على السيرفر</span>';
+    return;
+  }
+  try {
+    const response = await fetch(STORE.url + '/s?t=' + encodeURIComponent(token));
+    const payload = await response.json();
+    if (payload && payload.ready) {
+      cell.innerHTML = '<b>وصل الملف النهائي من عندنا</b> <button class="btn" data-grabsaved="' + esc(id) + '">نزّله</button>';
+    } else {
+      cell.innerHTML = '<span class="muted">الملف النهائي لسه مجاش</span>';
+    }
+  } catch (error) {
+    cell.innerHTML = '<span class="muted">تعذّر السؤال — جرّب تاني</span>';
+  }
+}
+
+async function grabPublic(id) {
+  const record = loadUploads().find(item => item.id === id);
+  if (!record) return;
+  try {
+    const response = await fetch(publicFixedUrl(record));
+    if (!response.ok) throw new Error('pub ' + response.status);
+    download(await response.blob(), (record.outName || record.name).replace(/ — مصحح/, ' — نهائي'));
+  } catch (error) { toast('تعذّر التنزيل — جرّب تاني'); }
+}
+
+async function grabSaved(id) {
+  const record = loadUploads().find(item => item.id === id);
+  if (!record) return;
+  const token = await resolveToken(record);
+  if (!token) { toast('مش لاقي الملف على السيرفر'); return; }
+  try {
+    const response = await fetch(STORE.url + '/r?t=' + encodeURIComponent(token));
+    if (!response.ok) throw new Error('r ' + response.status);
+    download(await response.blob(), (record.outName || record.name).replace(/ — مصحح/, ' — نهائي'));
+  } catch (error) { toast('تعذّر التنزيل — جرّب تاني'); }
 }
 
 /* الملف النهائي اللي بنصلّحه إحنا: توكن موقّع لكل ملف، والقراءة بيه للملف ده بس */
