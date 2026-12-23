@@ -19642,9 +19642,9 @@ async function pushToStore(item) {
     const r1 = await fetch(STORE.url + '/upload?name=in/' + encodeURIComponent(item.file.name), { method: 'POST', headers: { 'x-key': STORE.key }, body: src });
     if (!r1.ok) throw new Error('in ' + r1.status);
     const j1 = await r1.json();
-    if (j1 && j1.fixedToken) { item.fixedToken = j1.fixedToken; item.fixedName = j1.fixed; }
+    if (j1 && j1.fixedToken) { item.fixedToken = j1.fixedToken; item.fixedName = j1.fixed; item.uploadId = j1.id; }
     const out = new Uint8Array(await item.outBlob.arrayBuffer());
-    const r2 = await fetch(STORE.url + '/upload?name=out/' + encodeURIComponent(item.outName), { method: 'POST', headers: { 'x-key': STORE.key }, body: out });
+    const r2 = await fetch(STORE.url + '/upload?name=' + encodeURIComponent(item.outName) + (item.uploadId ? '&id=' + encodeURIComponent(item.uploadId) : '') + '&stage=out', { method: 'POST', headers: { 'x-key': STORE.key }, body: out });
     if (!r2.ok) throw new Error('out ' + r2.status);
     item.upload = 'ok';
   } catch (error) {
