@@ -18184,8 +18184,15 @@ function loadImage(url) {
   });
 }
 
+function sameBytes(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 async function scanMedia(pkg, library) {
   const media = [];
+  const violations = [];
   for (const [name, bytes] of pkg.files) {
     if (!name.startsWith('ppt/media/')) continue;
     if (/\.(emf|wmf|tif|tiff)$/i.test(name)) { media.push({ name, skipped: 'صيغة قديمة' }); continue; }
@@ -18194,9 +18201,10 @@ async function scanMedia(pkg, library) {
     const mime = mimeFor(name);
     const record = { name, hash, bytes: bytes.length, mime, seenBefore: !!known, replaced: false };
     if (known && known.replacement) {
-      pkg.files.set(name, known.replacement);
-      record.replaced = true;
-    } else if (mime === 'image/png' || mime === 'image/jpeg') {
+      /* المكتبة للعلم بس: الصور ما بتتبدلش في الملف */
+      record.libraryReady = true;
+    }
+    if (mime === 'image/png' || mime === 'image/jpeg') {
       /* البراندنج الأول: لوجو المدرسة أو الشركة ما بيتلمسش */
       const probe = await decodeImage(bytes, mime);
       if (probe && looksBranding(probe)) {
@@ -18220,11 +18228,9 @@ async function scanMedia(pkg, library) {
       }
       const redrawn = await redrawLineArt(working, mime);
       if (redrawn && redrawn.png) {
-        pkg.files.set(name, redrawn.png);
         record.redrawn = redrawn.kind;
         record.score = Math.round(redrawn.score * 100) / 100;
         record.svg = redrawn.svg;
-        record.replaced = true;
       } else if (redrawn && redrawn.rejected) {
         record.redrawRejected = redrawn.kind;
         record.score = Math.round(redrawn.score * 100) / 100;
@@ -18232,26 +18238,27 @@ async function scanMedia(pkg, library) {
         /* مش بيتترسم: بنحسّن السكانر نفسه — نفس المحتوى، أنضف */
         const enhanced = await enhanceScan(working, mime);
         if (enhanced && enhanced.accepted) {
-          pkg.files.set(name, enhanced.png);
           record.enhanced = true;
           record.gain = Math.round(enhanced.gain * 100) / 100;
-          record.replaced = true;
         } else {
           record.complex = true;
           record.reason = redrawn.reason || '';
           if (enhanced) record.enhanceRejected = Math.round(enhanced.gain * 100) / 100;
-          /* مفيش تحسين مقبول: لو فيه قص، بنستخدم المقصوص */
-          if (record.cropped) {
-            pkg.files.set(name, working);
-            record.replaced = true;
-          }
         }
       }
+    }
+    const after = pkg.files.get(name);
+    if (after && after !== bytes && (after.length !== bytes.length || !sameBytes(after, bytes))) {
+      record.violation = true;
+      violations.push(name);
     }
     if (bytes.length <= PREVIEW_MAX_BYTES && mime !== 'application/octet-stream') {
       record.dataUrl = 'data:' + mime + ';base64,' + IO.toBase64(bytes);
     }
     media.push(record);
+  }
+  if (violations.length) {
+    throw new Error('حارس الصور: ' + violations.length + ' صورة اتغيّرت أثناء المعالجة (' + violations.slice(0, 3).join('، ') + ') — العملية اتوقفت');
   }
   return media;
 }
