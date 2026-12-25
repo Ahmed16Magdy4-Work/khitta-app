@@ -275,6 +275,78 @@ export default {
       return json({ ok: true, count: visible.length, files: visible });
     }
 
+
+    /* ---------------- jobs: تشغيل تلقائي بلا تدخل ---------------- */
+    const jobKey = req.headers.get('x-job-key') || '';
+    const jobOk = env.JOB_KEY && jobKey === env.JOB_KEY;
+
+    if (path === '/job/pending') {
+      if (!jobOk) return json({ ok: false, error: 'job key' }, 403);
+      const list = await env.FILES.list({ prefix: 'in/', limit: 1000 });
+      const ids = {};
+      for (const key of list.keys) {
+        const parts = key.name.split('/');
+        if (parts.length < 3) continue;
+        ids[parts[1]] = parts.slice(2).join('/');
+      }
+      const out = [];
+      for (const id of Object.keys(ids)) {
+        const done = await env.FILES.get('done/' + id);
+        if (!done) out.push({ id: id, name: ids[id] });
+      }
+      return json({ ok: true, pending: out });
+    }
+
+    if (path === '/job/file') {
+      if (!jobOk) return json({ ok: false, error: 'job key' }, 403);
+      const id = (url.searchParams.get('id') || '').trim();
+      if (!/^[a-z0-9]{6,20}$/.test(id)) return json({ ok: false, error: 'id' }, 400);
+      const list = await env.FILES.list({ prefix: 'in/' + id + '/', limit: 1 });
+      if (!list.keys.length) return new Response('missing', { status: 404, headers: cors() });
+      const data = await env.FILES.get(list.keys[0].name, { type: 'arrayBuffer' });
+      return bin(data);
+    }
+
+    if (path === '/job/done' && req.method === 'POST') {
+      if (!jobOk) return json({ ok: false, error: 'job key' }, 403);
+      const id = (url.searchParams.get('id') || '').trim();
+      const outName = (url.searchParams.get('name') || '').trim();
+      if (!/^[a-z0-9]{6,20}$/.test(id) || !outName) return json({ ok: false, error: 'params' }, 400);
+      const body = await req.arrayBuffer();
+      if (!body || !body.byteLength) return json({ ok: false, error: 'empty' }, 400);
+      const at = new Date().toISOString();
+      await env.FILES.put('fixed/' + id + '/' + outName, body, { metadata: { size: body.byteLength, at: at, job: true } });
+      await env.FILES.put('done/' + id, JSON.stringify({ at: at, size: body.byteLength }), { expirationTtl: 30 * 24 * 60 * 60 });
+      return json({ ok: true, id: id, name: 'fixed/' + id + '/' + outName, size: body.byteLength });
+    }
+
+    if (path === '/job/report' && req.method === 'POST') {
+      if (!jobOk) return json({ ok: false, error: 'job key' }, 403);
+      const id = (url.searchParams.get('id') || '').trim();
+      if (!/^[a-z0-9]{6,20}$/.test(id)) return json({ ok: false, error: 'id' }, 400);
+      const body = await req.text();
+      await env.FILES.put('report/' + id + '.json', body, { metadata: { at: new Date().toISOString() } });
+      return json({ ok: true });
+    }
+
+    if (path === '/job/redraw' && req.method === 'POST') {
+      if (!jobOk) return json({ ok: false, error: 'job key' }, 403);
+      const id = (url.searchParams.get('id') || '').trim();
+      if (!/^[a-z0-9]{6,20}$/.test(id)) return json({ ok: false, error: 'id' }, 400);
+      const body = await req.text();
+      await env.FILES.put('redraw/' + id + '.json', body, { metadata: { at: new Date().toISOString() } });
+      return json({ ok: true });
+    }
+
+    if (path === '/job/report') {
+      const user = await session(env, req);
+      if (!user) return json({ ok: false, error: 'no session' }, 401);
+      const id = (url.searchParams.get('id') || '').trim();
+      const raw = await env.FILES.get('report/' + id + '.json');
+      const redraw = await env.FILES.get('redraw/' + id + '.json');
+      return json({ ok: true, report: raw ? JSON.parse(raw) : null, redraw: redraw ? JSON.parse(redraw) : null });
+    }
+
     return json({ ok: true, worker: 'khitta-api', version: 4 });
   }
 };
