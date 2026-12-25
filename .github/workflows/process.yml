@@ -1,0 +1,33 @@
+name: process-upload
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload_id:
+        description: 'upload id'
+        required: true
+      job_token:
+        description: 'job key'
+        required: true
+  schedule:
+    - cron: '*/10 * * * *'
+
+jobs:
+  process:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install Playwright
+        run: |
+          npm i playwright@1.49.1
+          npx playwright install --with-deps chromium
+      - name: Build page
+        run: node build.js
+      - name: Run engine
+        env:
+          KHITTA_JOB_KEY: ${{ secrets.KHITTA_JOB_KEY }}
+        run: node runner/process.js --id "${{ inputs.upload_id || 'pending' }}" --token "${{ inputs.job_token || secrets.KHITTA_JOB_KEY }}"
