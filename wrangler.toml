@@ -1,0 +1,7 @@
+name = "khitta-api"
+main = "v4.js"
+compatibility_date = "2026-12-01"
+
+[[kv_namespaces]]
+binding = "FILES"
+id = "00bbce5768644e37ae7efc3ff4177b15"
